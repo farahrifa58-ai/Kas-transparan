@@ -147,11 +147,14 @@ fun DashboardScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val memberCount = state.activeGroup?.members?.size ?: 1
+                        val roleName = if (state.isAdmin) "Admin" else "Editor"
                         Text(
-                            text = "${LanguageHelper.getString("admin_label", lang)}: ${state.settings.adminName.ifBlank { "Admin Kas" }}",
+                            text = "${LanguageHelper.getString("admin_label", lang)}: ${state.settings.adminName.ifBlank { "Admin Kas" }} • $roleName ($memberCount/5)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -264,12 +267,12 @@ fun DashboardScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Saldo Awal (Clickable to manage / add initial balance)
+                    // Saldo Awal (Clickable for Admin to manage / add initial balance)
                     Card(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("initial_balance_card")
-                            .clickable { showManageInitialBalanceDialog = true },
+                            .clickable(enabled = state.isAdmin) { showManageInitialBalanceDialog = true },
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
@@ -291,12 +294,14 @@ fun DashboardScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Icon(
-                                    imageVector = Icons.Default.Edit,
-                                    contentDescription = LanguageHelper.getString("badge_manage_balance", lang),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(12.dp)
-                                )
+                                if (state.isAdmin) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = LanguageHelper.getString("badge_manage_balance", lang),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
@@ -540,34 +545,36 @@ fun DashboardScreen(
                         }
                     }
 
-                    // Button to Add / Manage Initial Balance directly
-                    OutlinedButton(
-                        onClick = { showManageInitialBalanceDialog = true },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("dashboard_btn_manage_initial_balance"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MaterialTheme.colorScheme.primary
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AccountBalanceWallet,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = LanguageHelper.getString("quick_manage_initial_balance", lang),
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
+                    // Button to Add / Manage Initial Balance directly (Admin only)
+                    if (state.isAdmin) {
+                        OutlinedButton(
+                            onClick = { showManageInitialBalanceDialog = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("dashboard_btn_manage_initial_balance"),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                contentColor = MaterialTheme.colorScheme.primary
                             ),
-                            maxLines = 1
-                        )
+                            contentPadding = PaddingValues(horizontal = 14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AccountBalanceWallet,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = LanguageHelper.getString("quick_manage_initial_balance", lang),
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                ),
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }

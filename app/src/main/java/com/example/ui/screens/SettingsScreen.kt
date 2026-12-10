@@ -35,13 +35,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.CloudQueue
-import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
@@ -52,14 +51,19 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -103,13 +107,15 @@ import androidx.core.content.FileProvider
 import com.example.data.model.AppSettings
 import com.example.data.model.ExcelColumnMode
 import com.example.data.model.ExportPreferences
+import com.example.data.model.KasGroup
+import com.example.data.model.KasMemberRole
 import com.example.data.model.PublicKasHelper
-import com.example.data.repository.LicenseRepository
 import com.example.ui.KasUiState
 import com.example.ui.KasViewModel
 import com.example.ui.components.PublicTransparencyCard
 import com.example.ui.components.SettingsModalCard
 import com.example.ui.components.SettingsPopupDialog
+import com.example.ui.components.UserAccountsModalContent
 import com.example.ui.theme.AppScreenBackgroundBrush
 import com.example.ui.theme.IncomeGreen
 import com.example.ui.theme.SoftCardBorderColor
@@ -126,6 +132,7 @@ import com.example.ui.theme.accentExportCustomization
 import com.example.ui.theme.accentProfile
 import com.example.ui.theme.accentPublicReport
 import com.example.ui.theme.accentTutorial
+import com.example.ui.theme.accentUserAccounts
 import com.example.ui.theme.isAppLightTheme
 import com.example.util.CurrencyHelper
 import com.example.util.LanguageHelper
@@ -134,6 +141,7 @@ import java.util.Date
 import java.util.Locale
 
 private enum class SettingsModalSection {
+    USER_ACCOUNTS,
     PROFILE,
     APPEARANCE,
     PUBLIC_REPORT,
@@ -216,6 +224,7 @@ fun SettingsScreen(
         }
     }
 
+    val userAccountsAccent = accentUserAccounts()
     val profileAccent = accentProfile()
     val appearanceAccent = accentAppearance()
     val publicAccent = accentPublicReport()
@@ -244,13 +253,38 @@ fun SettingsScreen(
         else -> LanguageHelper.getString("theme_light", selectedLanguage)
     }
 
-    val lastBackupDisplay = remember(lastBackupTimestamp, selectedLanguage) {
-        if (lastBackupTimestamp > 0L) {
-            val locale = if (isEn) Locale.ENGLISH else Locale("id", "ID")
-            val sdf = SimpleDateFormat("dd MMM yyyy, HH:mm", locale)
-            "${LanguageHelper.getString("backup_status_prefix", selectedLanguage)}: ${sdf.format(Date(lastBackupTimestamp))}"
-        } else {
-            LanguageHelper.getString("backup_status_none", selectedLanguage)
+    val effectiveAutoBackupAt = maxOf(
+        state.autoBackupStatus.lastBackedUpAt,
+        state.activeGroup?.lastAutoBackupAt ?: 0L,
+        lastBackupTimestamp
+    )
+
+    val lastBackupDisplay = remember(
+        effectiveAutoBackupAt,
+        state.autoBackupStatus.isEnabled,
+        state.autoBackupStatus.isBackingUp,
+        state.autoBackupStatus.isRestoring,
+        selectedLanguage
+    ) {
+        when {
+            state.autoBackupStatus.isBackingUp ->
+                if (isEn) "Backing up automatically..." else "Sedang mencadangkan otomatis..."
+            state.autoBackupStatus.isRestoring ->
+                if (isEn) "Restoring automatic backup..." else "Sedang memulihkan data..."
+            effectiveAutoBackupAt > 0L -> {
+                val locale = if (isEn) Locale.ENGLISH else Locale("id", "ID")
+                val sdf = SimpleDateFormat("dd MMM yyyy, HH:mm", locale)
+                val stateTag = if (state.autoBackupStatus.isEnabled) {
+                    if (isEn) "Active" else "Aktif"
+                } else {
+                    if (isEn) "Paused" else "Dijeda"
+                }
+                "$stateTag • ${LanguageHelper.getString("backup_status_prefix", selectedLanguage)}: ${sdf.format(Date(effectiveAutoBackupAt))}"
+            }
+            state.autoBackupStatus.isEnabled ->
+                if (isEn) "Auto Backup Active" else "Cadangan Otomatis Aktif"
+            else ->
+                if (isEn) "Auto Backup Paused" else "Cadangan Otomatis Dijeda"
         }
     }
 
@@ -263,6 +297,16 @@ fun SettingsScreen(
     }
 
     fun persistAllSettings(onComplete: () -> Unit = {}) {
+        if (!state.isAdmin) {
+            viewModel.saveSettings(
+                state.settings.copy(
+                    themeMode = selectedThemeMode,
+                    language = selectedLanguage
+                ),
+                onSuccess = onComplete
+            )
+            return
+        }
         val initial = CurrencyHelper.parseCleanAmount(initialBalanceText)
         viewModel.saveSettings(
             state.settings.copy(
@@ -347,6 +391,23 @@ fun SettingsScreen(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
+                // 0. AKUN PENGGUNA & TIM KOLABORASI (3-5 Akun Admin / Editor) -> Modal Popup
+                val memberCount = state.activeGroup?.members?.size ?: 1
+                val activeAccountText = state.signedInEmail ?: state.linkedTreasurerEmail ?: "-"
+                val activeRoleBadge = if (state.currentUserRole == KasMemberRole.ADMIN) "Admin" else "Editor"
+                SettingsModalCard(
+                    title = if (isEn) "User Accounts & Team" else "Akun Pengguna",
+                    subtitle = "$activeAccountText • $memberCount/${KasGroup.MAX_MEMBERS} ${if (isEn) "accounts" else "akun"}",
+                    icon = Icons.Default.Group,
+                    accent = userAccountsAccent,
+                    actionLabel = openLabel,
+                    badgeText = "$activeRoleBadge • $memberCount/5",
+                    badgeColor = userAccountsAccent.tint,
+                    badgeContainerColor = userAccountsAccent.container,
+                    onClick = { activeModal = SettingsModalSection.USER_ACCOUNTS },
+                    modifier = Modifier.testTag("settings_user_accounts_card")
+                )
+
                 // 1. PROFIL KELOMPOK & ADMIN -> Modal Popup
                 SettingsModalCard(
                     title = LanguageHelper.getString("profile_section", selectedLanguage),
@@ -431,13 +492,17 @@ fun SettingsScreen(
                     modifier = Modifier.testTag("settings_export_customization_card")
                 )
 
-                // 7. CADANGAN & PEMULIHAN (GOOGLE DRIVE) -> Modal Popup
+                // 7. CADANGAN OTOMATIS & PEMULIHAN -> Modal Popup
+                val autoBackupOn = state.autoBackupStatus.isEnabled
                 SettingsModalCard(
                     title = LanguageHelper.getString("backup_drive_title", selectedLanguage),
                     subtitle = lastBackupDisplay,
-                    icon = Icons.Default.CloudUpload,
+                    icon = Icons.Default.Backup,
                     accent = backupAccent,
                     actionLabel = openLabel,
+                    badgeText = if (autoBackupOn) (if (isEn) "Auto" else "Otomatis") else (if (isEn) "Paused" else "Dijeda"),
+                    badgeColor = if (autoBackupOn) SoftSuccessFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                    badgeContainerColor = if (autoBackupOn) SoftSuccessBg else MaterialTheme.colorScheme.surfaceVariant,
                     onClick = { activeModal = SettingsModalSection.BACKUP },
                     modifier = Modifier.testTag("settings_google_drive_card")
                 )
@@ -472,29 +537,74 @@ fun SettingsScreen(
 
     // ==================== MODAL POPUPS FOR EACH SETTINGS SECTION ====================
     when (activeModal) {
+        SettingsModalSection.USER_ACCOUNTS -> {
+            val memberCount = state.activeGroup?.members?.size ?: 1
+            SettingsPopupDialog(
+                title = if (isEn) "User Accounts & Team" else "Akun Pengguna",
+                subtitle = if (isEn) "Collaborate with up to 5 Admin / Editor accounts ($memberCount/5)"
+                else "Kelola 1–5 akun Google Admin / Editor & sinkron otomatis ($memberCount/5)",
+                icon = Icons.Default.Group,
+                accent = userAccountsAccent,
+                primaryButtonText = closeLabel,
+                onDismiss = { activeModal = null },
+                onPrimaryAction = { activeModal = null }
+            ) {
+                UserAccountsModalContent(
+                    state = state,
+                    viewModel = viewModel,
+                    accent = userAccountsAccent,
+                    isEn = isEn,
+                    onSignOut = {
+                        activeModal = null
+                        onSignOut()
+                    }
+                )
+            }
+        }
+
         SettingsModalSection.PROFILE -> {
             SettingsPopupDialog(
                 title = LanguageHelper.getString("profile_section", selectedLanguage),
                 subtitle = if (isEn) "Group identity, admin & opening cash balance" else "Identitas kelompok, bendahara & saldo awal kas",
                 icon = Icons.Default.Person,
                 accent = profileAccent,
-                primaryButtonText = saveAndCloseLabel,
-                showCheckIcon = true,
+                primaryButtonText = if (state.isAdmin) saveAndCloseLabel else closeLabel,
+                showCheckIcon = state.isAdmin,
                 onDismiss = { activeModal = null },
                 onPrimaryAction = {
-                    persistAllSettings {
-                        Toast.makeText(
-                            context,
-                            if (isEn) "Profile settings saved" else "Profil & saldo awal disimpan",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                    if (!state.isAdmin) {
                         activeModal = null
+                    } else {
+                        persistAllSettings {
+                            Toast.makeText(
+                                context,
+                                if (isEn) "Profile settings saved" else "Profil & saldo awal disimpan",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            activeModal = null
+                        }
                     }
                 }
             ) {
+                if (!state.isAdmin) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isEn) "View-only for Editor accounts. Only Admin can modify group profile and initial balance."
+                            else "Mode baca untuk Editor. Hanya Admin yang dapat mengubah profil grup dan saldo awal.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = groupName,
                     onValueChange = { groupName = it },
+                    enabled = state.isAdmin,
                     label = { Text(LanguageHelper.getString("group_name", selectedLanguage)) },
                     placeholder = { Text("Contoh: Kas RT 05 / RW 02") },
                     singleLine = true,
@@ -507,6 +617,7 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = description,
                     onValueChange = { description = it },
+                    enabled = state.isAdmin,
                     label = {
                         Text(
                             if (isEn) "Description / Secretariat Address (Optional)"
@@ -524,6 +635,7 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = adminName,
                     onValueChange = { adminName = it },
+                    enabled = state.isAdmin,
                     label = { Text(LanguageHelper.getString("admin_name", selectedLanguage)) },
                     placeholder = { Text("Contoh: Budi Santoso") },
                     singleLine = true,
@@ -536,6 +648,7 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = initialBalanceText,
                     onValueChange = { initialBalanceText = CurrencyHelper.formatInput(it) },
+                    enabled = state.isAdmin,
                     label = { Text(LanguageHelper.getString("initial_balance_label", selectedLanguage)) },
                     placeholder = { Text("0") },
                     prefix = { Text("${CurrencyHelper.getSymbol(selectedCurrency)} ") },
@@ -548,6 +661,7 @@ fun SettingsScreen(
                 )
 
                 // Neat 2x2 Grid for Quick Addition Presets
+                if (state.isAdmin) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -625,6 +739,7 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -853,20 +968,39 @@ fun SettingsScreen(
                 subtitle = if (isEn) "Choose default currency format" else "Pilih format simbol & mata uang utama",
                 icon = Icons.Default.MonetizationOn,
                 accent = currencyAccent,
-                primaryButtonText = saveAndCloseLabel,
-                showCheckIcon = true,
+                primaryButtonText = if (state.isAdmin) saveAndCloseLabel else closeLabel,
+                showCheckIcon = state.isAdmin,
                 onDismiss = { activeModal = null },
                 onPrimaryAction = {
-                    persistAllSettings {
-                        Toast.makeText(
-                            context,
-                            if (isEn) "Currency updated" else "Mata uang diperbarui",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                    if (!state.isAdmin) {
                         activeModal = null
+                    } else {
+                        persistAllSettings {
+                            Toast.makeText(
+                                context,
+                                if (isEn) "Currency updated" else "Mata uang diperbarui",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            activeModal = null
+                        }
                     }
                 }
             ) {
+                if (!state.isAdmin) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isEn) "View-only for Editor accounts. Only Admin can change group currency."
+                            else "Mode baca untuk Editor. Hanya Admin yang dapat mengubah mata uang grup.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
                 Text(
                     text = LanguageHelper.getString("currency_desc", selectedLanguage),
                     style = MaterialTheme.typography.bodySmall,
@@ -1050,10 +1184,11 @@ fun SettingsScreen(
         }
 
         SettingsModalSection.BACKUP -> {
+            val backupStatus = state.autoBackupStatus
             SettingsPopupDialog(
                 title = LanguageHelper.getString("backup_drive_title", selectedLanguage),
-                subtitle = if (isEn) "Safe local backup & restore via Google Drive" else "Cadangkan & pulihkan data aman via Google Drive",
-                icon = Icons.Default.CloudUpload,
+                subtitle = if (isEn) "Automatic account protection & recovery" else "Perlindungan & pemulihan data kas otomatis",
+                icon = Icons.Default.Backup,
                 accent = backupAccent,
                 primaryButtonText = closeLabel,
                 onDismiss = { activeModal = null },
@@ -1061,12 +1196,64 @@ fun SettingsScreen(
             ) {
                 Text(
                     text = if (isEn)
-                        "Backup safely stores all transactions, settings, Public Kas ID, and your Group Security Key so you can switch devices smoothly."
+                        "All transactions, opening balance, settings, export preferences, and team accounts are backed up automatically under your Google account so your records stay safe even if you switch devices."
                     else
-                        "Cadangan menyimpan seluruh transaksi, profil, ID Kas Publik, dan Kunci Pengaman Kelompok agar aman saat ganti HP.",
+                        "Seluruh transaksi, saldo awal, profil, opsi ekspor, dan daftar akun tim dicadangkan otomatis di akun Google Anda agar tetap aman saat ganti HP atau lupa cadangan manual.",
                     style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (backupStatus.isEnabled) SoftSuccessBg.copy(alpha = 0.7f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (backupStatus.isEnabled) IncomeGreen.copy(alpha = 0.35f) else SoftCardBorderColor
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Sync,
+                            contentDescription = null,
+                            tint = if (backupStatus.isEnabled) SoftSuccessFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isEn) "Automatic Backup" else "Cadangan Otomatis",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (state.isAdmin) {
+                                    if (isEn) "Saves every change automatically when online"
+                                    else "Simpan otomatis setiap ada perubahan saat online"
+                                } else {
+                                    if (isEn) "Controlled by Admin • You can still back up & restore below"
+                                    else "Sakelar diatur Admin • Anda tetap bisa cadangkan & pulihkan"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = backupStatus.isEnabled,
+                            onCheckedChange = { enabled ->
+                                viewModel.setAutoBackupEnabled(enabled)
+                            },
+                            enabled = state.isAdmin && !backupStatus.isBackingUp && !backupStatus.isRestoring,
+                            modifier = Modifier.testTag("switch_auto_backup")
+                        )
+                    }
+                }
 
                 Row(
                     modifier = Modifier
@@ -1076,12 +1263,20 @@ fun SettingsScreen(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = if (lastBackupTimestamp > 0L) Icons.Default.CloudDone else Icons.Default.CloudQueue,
-                        contentDescription = null,
-                        tint = if (lastBackupTimestamp > 0L) IncomeGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    if (backupStatus.isBackingUp || backupStatus.isRestoring) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = backupAccent.tint
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (effectiveAutoBackupAt > 0L) Icons.Default.CheckCircle else Icons.Default.Sync,
+                            contentDescription = null,
+                            tint = if (effectiveAutoBackupAt > 0L) IncomeGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = lastBackupDisplay,
@@ -1090,7 +1285,98 @@ fun SettingsScreen(
                     )
                 }
 
+                backupStatus.lastError?.let { errMsg ->
+                    Text(
+                        text = errMsg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
                 Button(
+                    onClick = {
+                        viewModel.performAutoBackupNow { result ->
+                            if (result.isSuccess) {
+                                lastBackupTimestamp = result.getOrNull() ?: System.currentTimeMillis()
+                            }
+                        }
+                    },
+                    enabled = !backupStatus.isBackingUp && !backupStatus.isRestoring,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("btn_auto_backup_now"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = backupAccent.tint,
+                        contentColor = if (isLight) Color.White else Color(0xFF0A192F)
+                    )
+                ) {
+                    Icon(Icons.Default.Backup, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (backupStatus.isBackingUp) {
+                            if (isEn) "Backing up..." else "Mencadangkan..."
+                        } else {
+                            if (isEn) "Back Up Now" else "Cadangkan Sekarang"
+                        },
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        viewModel.restoreFromAutoBackup { result ->
+                            if (result.isSuccess) {
+                                restoredCount = result.getOrNull() ?: 0
+                                showRestoreSuccessDialog = true
+                                val currentSettings = viewModel.settings.value
+                                groupName = currentSettings.groupName
+                                description = currentSettings.description
+                                adminName = currentSettings.adminName
+                                initialBalanceText = CurrencyHelper.formatInput(currentSettings.initialBalance.toString())
+                                selectedThemeMode = currentSettings.themeMode
+                                selectedLanguage = currentSettings.language
+                                selectedCurrency = currentSettings.currencyCode
+                            } else {
+                                restoreErrorMessage = result.exceptionOrNull()?.localizedMessage
+                                    ?: if (isEn) "No automatic backup available for this account." else "Belum ada cadangan otomatis tersimpan untuk akun ini."
+                                showRestoreErrorDialog = true
+                            }
+                        }
+                    },
+                    enabled = !backupStatus.isBackingUp && !backupStatus.isRestoring,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("btn_auto_restore_now"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Restore, contentDescription = null, tint = backupAccent.tint)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (backupStatus.isRestoring) {
+                            if (isEn) "Restoring..." else "Memulihkan..."
+                        } else {
+                            if (isEn) "Restore Data Automatically" else "Pulihkan Data Otomatis"
+                        },
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                        color = backupAccent.tint
+                    )
+                }
+
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.padding(vertical = 2.dp)
+                )
+
+                Text(
+                    text = if (isEn) "Manual File Backup (.json)" else "Cadangan File Manual (.json)",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                OutlinedButton(
                     onClick = {
                         val file = viewModel.createBackupFile()
                         if (file != null && file.exists()) {
@@ -1104,14 +1390,13 @@ fun SettingsScreen(
                                     type = "application/json"
                                     putExtra(Intent.EXTRA_STREAM, fileUri)
                                     putExtra(Intent.EXTRA_SUBJECT, "Backup Kas Transparan - ${file.name}")
-                                    putExtra(Intent.EXTRA_TEXT, "File cadangan data Kas Transparan. Simpan file ini di Google Drive Anda agar aman.")
+                                    putExtra(Intent.EXTRA_TEXT, "File cadangan data Kas Transparan (.json).")
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
-                                val chooser = Intent.createChooser(shareIntent, "Simpan Cadangan ke Google Drive")
+                                val chooser = Intent.createChooser(shareIntent, LanguageHelper.getString("btn_backup_drive", selectedLanguage))
                                 context.startActivity(chooser)
                                 lastBackupTimestamp = System.currentTimeMillis()
                                 viewModel.setLastBackupTimestamp(lastBackupTimestamp)
-                                Toast.makeText(context, "Silakan pilih 'Simpan ke Drive'", Toast.LENGTH_LONG).show()
                             } catch (e: Exception) {
                                 Toast.makeText(context, "Gagal membuat cadangan: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
                             }
@@ -1123,17 +1408,14 @@ fun SettingsScreen(
                         .fillMaxWidth()
                         .height(46.dp)
                         .testTag("btn_backup_google_drive"),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = backupAccent.tint,
-                        contentColor = if (isLight) Color.White else Color(0xFF0A192F)
-                    )
+                    shape = RoundedCornerShape(12.dp)
                 ) {
-                    Icon(Icons.Default.CloudUpload, contentDescription = null)
+                    Icon(Icons.Default.SaveAlt, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = LanguageHelper.getString("btn_backup_drive", selectedLanguage),
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
 
@@ -1147,12 +1429,12 @@ fun SettingsScreen(
                         .testTag("btn_restore_google_drive"),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Icon(Icons.Default.CloudDownload, contentDescription = null, tint = backupAccent.tint)
+                    Icon(Icons.Default.UploadFile, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = LanguageHelper.getString("btn_restore_drive", selectedLanguage),
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                        color = backupAccent.tint
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
 
@@ -1209,7 +1491,7 @@ fun SettingsScreen(
                         "Record Income & Expenses" to "Use the Income & Expense tabs (or quick buttons on Dashboard) to log dues, donations, and operational costs with receipt photos.",
                         "Track History & Audit Trail" to "Open History to search, filter, edit, or void transactions. Every change is recorded automatically in the Audit Log.",
                         "Share 1-Link Public Report (No Login)" to "Tap 'Update Web' to publish real-time balances without signing in, then share the read-only link to your WhatsApp group.",
-                        "Export PDF/Excel & Backup Data" to "Download formal PDF or Excel reports from the Report tab, and back up to Google Drive regularly so your data stays safe."
+                        "Export PDF/Excel & Auto Backup" to "Download formatted PDF, Excel, or Word reports from Reports. Your cashbook data and team access back up automatically under your Google account."
                     )
                 } else {
                     listOf(
@@ -1217,7 +1499,7 @@ fun SettingsScreen(
                         "Catat Pemasukan & Pengeluaran" to "Gunakan menu Masuk & Keluar (atau tombol cepat di Beranda) untuk mencatat iuran warga, donasi, dan pengeluaran beserta foto struk.",
                         "Cek Riwayat & Audit Log" to "Buka menu Riwayat untuk mencari, memfilter, mengedit, atau membatalkan transaksi. Semua perubahan tercatat otomatis di Audit Log.",
                         "Bagikan Laporan Publik 1 Link (Tanpa Login)" to "Tekan 'Update Web' tanpa perlu login, lalu kirim link ke Grup WA agar warga bisa memantau saldo real-time (Mode Hanya Lihat).",
-                        "Unduh PDF/Excel & Cadangkan Data" to "Cetak atau unduh laporan PDF/Excel di menu Laporan, serta lakukan Cadangan ke Google Drive secara rutin agar data & kunci pengaman aman."
+                        "Unduh PDF/Excel & Cadangan Otomatis" to "Cetak atau unduh laporan PDF/Excel/Dokumen di menu Laporan. Seluruh data kas & akun tim tersimpan otomatis pada akun Google Anda."
                     )
                 }
 
@@ -1278,10 +1560,6 @@ fun SettingsScreen(
         }
 
         SettingsModalSection.ABOUT -> {
-            val licenseRepo = remember(context) { LicenseRepository.getInstance(context) }
-            val activeLicense = remember { licenseRepo.getLocalLicense() }
-            val currentDeviceId = remember { licenseRepo.getOrCreateDeviceId() }
-
             SettingsPopupDialog(
                 title = "Kas Transparan",
                 subtitle = "v1.0.0 • Product by Rafline Dev",
@@ -1312,32 +1590,6 @@ fun SettingsScreen(
                         Text(text = LanguageHelper.getString("platform", selectedLanguage), style = MaterialTheme.typography.bodySmall)
                         Text(text = LanguageHelper.getString("release_year", selectedLanguage), style = MaterialTheme.typography.bodySmall)
                         Text(text = LanguageHelper.getString("copyright", selectedLanguage), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (activeLicense?.activated == true) SoftSuccessBg else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    border = BorderStroke(
-                        1.dp,
-                        if (activeLicense?.activated == true) IncomeGreen.copy(alpha = 0.35f) else SoftCardBorderColor
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "Status Lisensi: ${if (activeLicense?.activated == true) "Aktif (${activeLicense.licenseCode})" else "Belum Aktif"}",
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (activeLicense?.activated == true) SoftSuccessFg else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "ID Perangkat: $currentDeviceId",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }

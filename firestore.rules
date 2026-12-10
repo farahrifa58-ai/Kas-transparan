@@ -15,6 +15,16 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isEmailVerified() {
+      return isSignedIn() &&
+             request.auth.token.email != null &&
+             request.auth.token.email_verified == true;
+    }
+
+    function userEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -29,6 +39,88 @@ service cloud.firestore {
 
     function existing() {
       return resource.data;
+    }
+
+    function isGroupMember(data) {
+      return isSignedIn() && (
+        request.auth.uid in data.memberUids ||
+        (isEmailVerified() && userEmailLower() in data.memberEmails)
+      );
+    }
+
+    function isGroupAdmin(data) {
+      return isSignedIn() && (
+        request.auth.uid == data.ownerUid ||
+        request.auth.uid in data.adminUids ||
+        (isEmailVerified() && userEmailLower() in data.adminEmails)
+      );
+    }
+
+    function isValidKasGroup(data) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 200 &&
+             data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 200 &&
+             (!('adminName' in data) || (data.adminName is string && data.adminName.size() <= 100)) &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 500)) &&
+             data.initialBalance is int &&
+             data.currencyCode is string && data.currencyCode.size() >= 3 && data.currencyCode.size() <= 5 &&
+             data.language is string && data.language.size() >= 2 && data.language.size() <= 10 &&
+             (!('themeMode' in data) || data.themeMode in ['SYSTEM', 'LIGHT', 'DARK']) &&
+             (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 2000)) &&
+             data.publicKasId is string && isValidPublicKasId(data.publicKasId) &&
+             data.writeSecret is string && data.writeSecret.size() >= 16 && data.writeSecret.size() <= 64 &&
+             (!('publicAutoSync' in data) || data.publicAutoSync is bool) &&
+             (!('publicLastSyncedAt' in data) || data.publicLastSyncedAt is int) &&
+             (!('publicBaseUrl' in data) || (data.publicBaseUrl is string && data.publicBaseUrl.size() <= 500)) &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 5 &&
+             data.memberEmails is list && data.memberEmails.size() >= 1 && data.memberEmails.size() <= 5 &&
+             data.adminUids is list && data.adminUids.size() >= 1 && data.adminUids.size() <= 5 &&
+             data.adminEmails is list && data.adminEmails.size() >= 1 && data.adminEmails.size() <= 5 &&
+             data.members is list && data.members.size() >= 1 && data.members.size() <= 5 &&
+             data.members[0] is map &&
+             (!('autoBackupEnabled' in data) || data.autoBackupEnabled is bool) &&
+             (!('lastAutoBackupAt' in data) || (data.lastAutoBackupAt is int && data.lastAutoBackupAt >= 0)) &&
+             (!('exportPreferences' in data) || (
+               data.exportPreferences is map &&
+               data.exportPreferences.keys().hasOnly(['showShareImage', 'showSharePdf', 'showShareExcel', 'excelColumnMode', 'showShareDoc']) &&
+               (!('showShareImage' in data.exportPreferences) || data.exportPreferences.showShareImage is bool) &&
+               (!('showSharePdf' in data.exportPreferences) || data.exportPreferences.showSharePdf is bool) &&
+               (!('showShareExcel' in data.exportPreferences) || data.exportPreferences.showShareExcel is bool) &&
+               (!('excelColumnMode' in data.exportPreferences) || data.exportPreferences.excelColumnMode in ['COMPLETE', 'COMPACT']) &&
+               (!('showShareDoc' in data.exportPreferences) || data.exportPreferences.showShareDoc is bool)
+             ));
+    }
+
+    function isValidGroupTransaction(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('groupId' in data) || (data.groupId is string && data.groupId.size() <= 128)) &&
+             (!('createdByEmail' in data) || (data.createdByEmail is string && data.createdByEmail.size() <= 200)) &&
+             (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 120)) &&
+             data.type in ['INCOME', 'EXPENSE'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.amount is int && data.amount >= 0 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 100 &&
+             data.date is string && data.date.size() == 10 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 1000)) &&
+             (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 100)) &&
+             (!('receiptUrl' in data) || (data.receiptUrl is string && data.receiptUrl.size() <= 2000)) &&
+             data.status in ['ACTIVE', 'VOID'] &&
+             (!('voidReason' in data) || (data.voidReason is string && data.voidReason.size() <= 500)) &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 5 &&
+             data.memberEmails is list && data.memberEmails.size() >= 1 && data.memberEmails.size() <= 5;
+    }
+
+    function isValidGroupAuditLog(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('groupId' in data) || (data.groupId is string && data.groupId.size() <= 128)) &&
+             (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 200)) &&
+             (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 120)) &&
+             data.transactionId is string && data.transactionId.size() <= 128 &&
+             data.action in ['CREATE', 'UPDATE', 'VOID'] &&
+             data.details is string && data.details.size() <= 2000 &&
+             (!('reason' in data) || (data.reason is string && data.reason.size() <= 500)) &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 5 &&
+             data.memberEmails is list && data.memberEmails.size() >= 1 && data.memberEmails.size() <= 5;
     }
 
     function isValidTransaction(data) {
@@ -87,17 +179,131 @@ service cloud.firestore {
              (data.transactions.size() == 0 || data.transactions[0] is map);
     }
 
+    // Shared Collaborative Cashbooks (1 to 5 Admin/Editor Google Accounts)
+    match /kas_groups/{groupId} {
+      allow get: if isValidId(groupId) && isGroupMember(existing());
+
+      allow list: if isSignedIn() && (
+        request.auth.uid in resource.data.memberUids ||
+        (isEmailVerified() && userEmailLower() in resource.data.memberEmails)
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(groupId) &&
+                       isValidKasGroup(incoming()) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       request.auth.uid in incoming().memberUids &&
+                       request.auth.uid in incoming().adminUids &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time;
+
+      allow update: if isValidId(groupId) &&
+                       isValidKasGroup(incoming()) &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().ownerEmail == existing().ownerEmail &&
+                       incoming().publicKasId == existing().publicKasId &&
+                       incoming().writeSecret == existing().writeSecret &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       existing().ownerUid in incoming().memberUids &&
+                       existing().ownerUid in incoming().adminUids &&
+                       existing().ownerEmail in incoming().memberEmails &&
+                       existing().ownerEmail in incoming().adminEmails &&
+                       (
+                         // Tier 1: Group Admin can manage members (max 5), roles, and group settings
+                         isGroupAdmin(existing()) ||
+                         // Tier 2: Invited user with verified Google email claims their UID without escalating role
+                         (isEmailVerified() &&
+                          userEmailLower() in existing().memberEmails &&
+                          request.auth.uid in incoming().memberUids &&
+                          incoming().memberEmails == existing().memberEmails &&
+                          incoming().adminEmails == existing().adminEmails &&
+                          (!(request.auth.uid in incoming().adminUids) || (userEmailLower() in existing().adminEmails)) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'adminUids', 'members', 'updatedAt'])) ||
+                         // Tier 3: Editor updates publicLastSyncedAt / lastAutoBackupAt after syncing a transaction or backup
+                         (isGroupMember(existing()) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['publicLastSyncedAt', 'lastAutoBackupAt', 'updatedAt']))
+                       );
+
+      allow delete: if isValidId(groupId) && isSignedIn() && existing().ownerUid == request.auth.uid;
+
+      match /transactions/{transactionId} {
+        allow get: if isValidId(groupId) && isValidId(transactionId) && isGroupMember(existing());
+
+        allow list: if isSignedIn() && (
+          request.auth.uid in resource.data.memberUids ||
+          (isEmailVerified() && userEmailLower() in resource.data.memberEmails)
+        );
+
+        allow create: if isValidId(groupId) &&
+                         isValidId(transactionId) &&
+                         isGroupMember(get(/databases/$(database)/documents/kas_groups/$(groupId)).data) &&
+                         isValidGroupTransaction(incoming()) &&
+                         incoming().userId == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time;
+
+        allow update: if isValidId(groupId) &&
+                         isValidId(transactionId) &&
+                         isGroupMember(get(/databases/$(database)/documents/kas_groups/$(groupId)).data) &&
+                         isValidGroupTransaction(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['type', 'title', 'amount', 'category', 'date', 'description', 'paymentMethod', 'receiptUrl', 'status', 'voidReason', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberEmails', 'updatedAt'])
+                         );
+
+        allow delete: if isValidId(groupId) &&
+                         isValidId(transactionId) &&
+                         isGroupAdmin(get(/databases/$(database)/documents/kas_groups/$(groupId)).data);
+      }
+
+      match /audit_logs/{logId} {
+        allow get: if isValidId(groupId) && isValidId(logId) && isGroupMember(existing());
+
+        allow list: if isSignedIn() && (
+          request.auth.uid in resource.data.memberUids ||
+          (isEmailVerified() && userEmailLower() in resource.data.memberEmails)
+        );
+
+        allow create: if isValidId(groupId) &&
+                         isValidId(logId) &&
+                         isGroupMember(get(/databases/$(database)/documents/kas_groups/$(groupId)).data) &&
+                         isValidGroupAuditLog(incoming()) &&
+                         incoming().userId == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time;
+
+        allow update: if isValidId(groupId) &&
+                         isValidId(logId) &&
+                         isGroupMember(get(/databases/$(database)/documents/kas_groups/$(groupId)).data) &&
+                         isValidGroupAuditLog(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberEmails']);
+
+        allow delete: if false;
+      }
+    }
+
     // Public Read-Only Cash Transparency Reports (1-Link Citizen Viewer + Group Write Secret Protection)
     match /public_kas/{publicKasId} {
-      // Anyone with the exact KAS-XXXXXXXX ID can view read-only without signing in; listing all groups is forbidden
       allow get: if isValidPublicKasId(publicKasId);
       allow list: if false;
 
-      // Treasurer creates a new public report directly without login, establishing the immutable 24-char writeSecret
       allow create: if isValidPublicKasId(publicKasId) &&
                        isValidPublicKas(incoming());
 
-      // Only the holder of the matching immutable writeSecret can update this publicKasId document
       allow update: if isValidPublicKasId(publicKasId) &&
                        isValidPublicKas(incoming()) &&
                        (
@@ -109,31 +315,10 @@ service cloud.firestore {
                           existing().ownerUid == request.auth.uid)
                        );
 
-      // Disallow arbitrary deletion of published public reports
       allow delete: if false;
     }
 
-    // 1-Device License Activation Codes (supports lookup by doc ID or code field, auto-restore by deviceId, and safe 1-device claiming)
-    match /activation_codes/{docId} {
-      allow get: if isValidId(docId);
-      allow list: if request.query.limit != null && request.query.limit <= 10;
-
-      // Only signed-in admins can create new license records directly via client SDK
-      allow create: if isSignedIn() && isValidId(docId);
-
-      // Device activation update: can only claim an eligible non-revoked code that is unbound or already bound to the same deviceId
-      allow update: if isValidId(docId) &&
-                       (!('status' in existing()) || !(existing().status in ['revoked', 'blocked', 'disabled', 'suspended'])) &&
-                       (!('status' in existing()) || existing().status != 'used' || ('deviceId' in existing() && existing().deviceId == incoming().deviceId)) &&
-                       (!('deviceId' in existing()) || existing().deviceId == null || existing().deviceId == '' || existing().deviceId == incoming().deviceId) &&
-                       incoming().status == 'active' &&
-                       incoming().deviceId is string && incoming().deviceId.size() >= 4 && incoming().deviceId.size() <= 128 &&
-                       incoming().activatedAt is timestamp && incoming().activatedAt <= request.time &&
-                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'deviceId', 'activatedAt']);
-
-      allow delete: if false;
-    }
-
+    // Legacy user-scoped data retained for migration compatibility
     match /users/{userId} {
       allow get, list: if isOwner(userId);
       allow create, update: if isOwner(userId) && incoming().userId == request.auth.uid;

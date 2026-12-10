@@ -419,8 +419,10 @@ fun HistoryItemCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 val timeStr = if (inputTime.isNotBlank()) " ($inputTime)" else ""
+                val authorSuffix = tx.createdByName.ifBlank { tx.createdByEmail.substringBefore("@") }
+                    .takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
                 Text(
-                    text = "${tx.date}$timeStr • ${tx.category}",
+                    text = "${tx.date}$timeStr • ${tx.category}$authorSuffix",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -582,6 +584,16 @@ fun TransactionDetailDialog(
                 DetailRow(label = LanguageHelper.getString("input_time_label", lang), value = inputFullTime)
                 DetailRow(label = LanguageHelper.getString("field_category", lang), value = tx.category)
                 DetailRow(label = LanguageHelper.getString("field_payment_method", lang), value = tx.paymentMethod)
+                if (tx.createdByName.isNotBlank() || tx.createdByEmail.isNotBlank()) {
+                    val recordedBy = listOfNotNull(
+                        tx.createdByName.takeIf { it.isNotBlank() },
+                        tx.createdByEmail.takeIf { it.isNotBlank() }?.let { "($it)" }
+                    ).joinToString(" ")
+                    DetailRow(
+                        label = if (isEn) "Recorded by" else "Dicatat oleh",
+                        value = recordedBy
+                    )
+                }
                 if (tx.description.isNotBlank()) {
                     DetailRow(label = LanguageHelper.getString("field_description", lang), value = tx.description)
                 }
@@ -817,6 +829,14 @@ fun AuditLogsDialog(
                                     text = log.details,
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
                                 )
+                                if (log.actorName.isNotBlank() || log.actorEmail.isNotBlank()) {
+                                    val actorStr = log.actorName.ifBlank { log.actorEmail }
+                                    Text(
+                                        text = actorStr,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                                 if (log.reason.isNotBlank()) {
                                     Text(
                                         text = "${LanguageHelper.getString("reason_label", lang)}: ${log.reason}",

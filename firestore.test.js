@@ -9,7 +9,15 @@ const fs = require("node:fs");
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
 const ALICE_UID = "alice_123";
+const ALICE_EMAIL = "alice@gmail.com";
 const BOB_UID = "bob_456";
+const BOB_EMAIL = "bob@gmail.com";
+const CHARLIE_UID = "charlie_789";
+const CHARLIE_EMAIL = "charlie@gmail.com";
+const EVE_UID = "eve_999";
+const EVE_EMAIL = "eve@gmail.com";
+
+const GROUP_ID = "grp_rt05_001";
 const PUBLIC_KAS_ID = "KAS-8A49B2X7";
 const ALICE_SECRET = "A7kP9mQ2xR4vN8wL5zT3cF6h"; // 24 chars
 const WRONG_SECRET = "Z9xC8vB7nM6aS5dF4gH3jK2l"; // 24 chars
@@ -76,6 +84,266 @@ function buildValidPublicKasPayload(writeSecret = ALICE_SECRET, ownerUid = "") {
   };
 }
 
+function buildValidGroupPayload(overrides = {}) {
+  const now = new Date(Date.now() - 1000);
+  return {
+    ownerUid: ALICE_UID,
+    ownerEmail: ALICE_EMAIL,
+    groupName: "Kas RT 05 / RW 02",
+    adminName: "Alice Bendahara",
+    description: "Balai Warga RT 05",
+    initialBalance: 500000,
+    currencyCode: "IDR",
+    language: "id",
+    themeMode: "LIGHT",
+    logoUrl: "",
+    publicKasId: PUBLIC_KAS_ID,
+    writeSecret: ALICE_SECRET,
+    publicAutoSync: true,
+    publicLastSyncedAt: 0,
+    publicBaseUrl: "https://kastransparan.vercel.app",
+    memberUids: [ALICE_UID],
+    memberEmails: [ALICE_EMAIL],
+    adminUids: [ALICE_UID],
+    adminEmails: [ALICE_EMAIL],
+    members: [
+      {
+        email: ALICE_EMAIL,
+        uid: ALICE_UID,
+        displayName: "Alice Bendahara",
+        role: "ADMIN",
+        status: "ACTIVE",
+        addedAtMillis: Date.now() - 2000,
+      },
+    ],
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+function buildValidGroupTx(uid, email, memberUids, memberEmails, overrides = {}) {
+  const now = new Date(Date.now() - 1000);
+  return {
+    userId: uid,
+    groupId: GROUP_ID,
+    createdByEmail: email,
+    createdByName: email.split("@")[0],
+    type: "INCOME",
+    title: "Iuran Bulanan",
+    amount: 150000,
+    category: "Iuran Warga",
+    date: "2026-11-24",
+    description: "Pembayaran tunai",
+    paymentMethod: "Tunai",
+    receiptUrl: "",
+    status: "ACTIVE",
+    voidReason: "",
+    memberUids,
+    memberEmails,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+// --- MULTI-ACCOUNT COLLABORATIVE KAS_GROUPS TESTS ---
+
+test("Collaborative Group: unauthenticated and non-member users are denied access", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("kas_groups").doc(GROUP_ID).set(buildValidGroupPayload());
+  });
+
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauthDb.collection("kas_groups").doc(GROUP_ID).get());
+  await assertFails(unauthDb.collection("kas_groups").where("memberUids", "array-contains", ALICE_UID).get());
+
+  const eveDb = testEnv.authenticatedContext(EVE_UID, { email: EVE_EMAIL, email_verified: true }).firestore();
+  await assertFails(eveDb.collection("kas_groups").doc(GROUP_ID).get());
+  await assertFails(eveDb.collection("kas_groups").where("memberUids", "array-contains", ALICE_UID).get());
+});
+
+test("Collaborative Group: creator creates group, invites Editor + Admin (up to 5), rejects 6th member", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: ALICE_EMAIL, email_verified: true }).firestore();
+  const groupRef = aliceDb.collection("kas_groups").doc(GROUP_ID);
+
+  await assertSucceeds(groupRef.set(buildValidGroupPayload()));
+
+  // Add 4 more members (total 5: Alice Admin, Bob Editor, Charlie Admin, user4 Editor, user5 Editor)
+  const fiveMembersPayload = {
+    memberEmails: [ALICE_EMAIL, BOB_EMAIL, CHARLIE_EMAIL, "u4@gmail.com", "u5@gmail.com"],
+    adminEmails: [ALICE_EMAIL, CHARLIE_EMAIL],
+    members: [
+      { email: ALICE_EMAIL, uid: ALICE_UID, displayName: "Alice", role: "ADMIN", status: "ACTIVE", addedAtMillis: 1000 },
+      { email: BOB_EMAIL, uid: "", displayName: "Bob", role: "EDITOR", status: "INVITED", addedAtMillis: 1001 },
+      { email: CHARLIE_EMAIL, uid: "", displayName: "Charlie", role: "ADMIN", status: "INVITED", addedAtMillis: 1002 },
+      { email: "u4@gmail.com", uid: "", displayName: "User 4", role: "EDITOR", status: "INVITED", addedAtMillis: 1003 },
+      { email: "u5@gmail.com", uid: "", displayName: "User 5", role: "EDITOR", status: "INVITED", addedAtMillis: 1004 },
+    ],
+    updatedAt: new Date(Date.now() - 500),
+  };
+  await assertSucceeds(groupRef.update(fiveMembersPayload));
+
+  // Attempting to add a 6th member MUST fail due to size() <= 5
+  await assertFails(groupRef.update({
+    memberEmails: [ALICE_EMAIL, BOB_EMAIL, CHARLIE_EMAIL, "u4@gmail.com", "u5@gmail.com", "u6@gmail.com"],
+    members: [
+      ...fiveMembersPayload.members,
+      { email: "u6@gmail.com", uid: "", displayName: "User 6", role: "EDITOR", status: "INVITED", addedAtMillis: 1005 },
+    ],
+    updatedAt: new Date(Date.now() - 200),
+  }));
+});
+
+test("Collaborative Group: invited Editor with verified email claims UID, creates transaction, cannot escalate role or edit team", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("kas_groups").doc(GROUP_ID).set(buildValidGroupPayload({
+      memberEmails: [ALICE_EMAIL, BOB_EMAIL],
+      members: [
+        { email: ALICE_EMAIL, uid: ALICE_UID, displayName: "Alice", role: "ADMIN", status: "ACTIVE", addedAtMillis: 1000 },
+        { email: BOB_EMAIL, uid: "", displayName: "Bob", role: "EDITOR", status: "INVITED", addedAtMillis: 1001 },
+      ],
+    }));
+  });
+
+  // Unverified email spoofing MUST be denied
+  const spoofedBobDb = testEnv.authenticatedContext(EVE_UID, { email: BOB_EMAIL, email_verified: false }).firestore();
+  await assertFails(
+    spoofedBobDb.collection("kas_groups").where("memberEmails", "array-contains", BOB_EMAIL).get()
+  );
+
+  // Verified Bob discovers his invite by email
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: BOB_EMAIL, email_verified: true }).firestore();
+  const groupRef = bobDb.collection("kas_groups").doc(GROUP_ID);
+  await assertSucceeds(
+    bobDb.collection("kas_groups").where("memberEmails", "array-contains", BOB_EMAIL).get()
+  );
+
+  // Bob CANNOT escalate himself into adminUids/adminEmails while claiming
+  await assertFails(groupRef.update({
+    memberUids: [ALICE_UID, BOB_UID],
+    adminUids: [ALICE_UID, BOB_UID],
+    members: [
+      { email: ALICE_EMAIL, uid: ALICE_UID, displayName: "Alice", role: "ADMIN", status: "ACTIVE", addedAtMillis: 1000 },
+      { email: BOB_EMAIL, uid: BOB_UID, displayName: "Bob", role: "ADMIN", status: "ACTIVE", addedAtMillis: 1001 },
+    ],
+    updatedAt: new Date(Date.now() - 500),
+  }));
+
+  // Bob claims his UID cleanly as EDITOR
+  await assertSucceeds(groupRef.update({
+    memberUids: [ALICE_UID, BOB_UID],
+    members: [
+      { email: ALICE_EMAIL, uid: ALICE_UID, displayName: "Alice", role: "ADMIN", status: "ACTIVE", addedAtMillis: 1000 },
+      { email: BOB_EMAIL, uid: BOB_UID, displayName: "Bob", role: "EDITOR", status: "ACTIVE", addedAtMillis: 1001 },
+    ],
+    updatedAt: new Date(Date.now() - 500),
+  }));
+
+  // Editor Bob CANNOT modify groupName, initialBalance, or memberEmails
+  await assertFails(groupRef.update({
+    initialBalance: 9999999,
+    updatedAt: new Date(Date.now() - 400),
+  }));
+  await assertFails(groupRef.update({
+    memberEmails: [ALICE_EMAIL, BOB_EMAIL, EVE_EMAIL],
+    updatedAt: new Date(Date.now() - 400),
+  }));
+
+  // Editor Bob CAN create and edit transactions in the group and update publicLastSyncedAt / lastAutoBackupAt
+  const txRef = groupRef.collection("transactions").doc("tx_bob_1");
+  await assertSucceeds(txRef.set(buildValidGroupTx(BOB_UID, BOB_EMAIL, [ALICE_UID, BOB_UID], [ALICE_EMAIL, BOB_EMAIL])));
+  await assertSucceeds(txRef.update({
+    amount: 200000,
+    updatedAt: new Date(Date.now() - 300),
+  }));
+  await assertSucceeds(groupRef.update({
+    publicLastSyncedAt: Date.now() - 300,
+    lastAutoBackupAt: Date.now() - 250,
+    updatedAt: new Date(Date.now() - 250),
+  }));
+
+  // Admin Alice CAN update autoBackupEnabled and exportPreferences, while invalid keys fail
+  const aliceDbCheck = testEnv.authenticatedContext(ALICE_UID, { email: ALICE_EMAIL, email_verified: true }).firestore();
+  await assertSucceeds(aliceDbCheck.collection("kas_groups").doc(GROUP_ID).update({
+    autoBackupEnabled: true,
+    lastAutoBackupAt: Date.now() - 200,
+    exportPreferences: {
+      showShareImage: true,
+      showSharePdf: true,
+      showShareExcel: true,
+      excelColumnMode: "COMPACT",
+      showShareDoc: true,
+    },
+    updatedAt: new Date(Date.now() - 200),
+  }));
+  await assertFails(aliceDbCheck.collection("kas_groups").doc(GROUP_ID).update({
+    exportPreferences: {
+      excelColumnMode: "INVALID_MODE",
+    },
+    updatedAt: new Date(Date.now() - 100),
+  }));
+
+  // Editor Bob CANNOT delete transactions (only Admins can delete)
+  await assertFails(txRef.delete());
+
+  // Both Alice and Bob can list group transactions via memberUids filter
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: ALICE_EMAIL, email_verified: true }).firestore();
+  await assertSucceeds(
+    aliceDb.collection("kas_groups").doc(GROUP_ID).collection("transactions")
+      .where("memberUids", "array-contains", ALICE_UID).get()
+  );
+  await assertSucceeds(
+    bobDb.collection("kas_groups").doc(GROUP_ID).collection("transactions")
+      .where("memberUids", "array-contains", BOB_UID).get()
+  );
+});
+
+test("Collaborative Group: removing a member immediately revokes their access to transactions", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("kas_groups").doc(GROUP_ID).set(buildValidGroupPayload({
+      memberUids: [ALICE_UID, BOB_UID],
+      memberEmails: [ALICE_EMAIL, BOB_EMAIL],
+      members: [
+        { email: ALICE_EMAIL, uid: ALICE_UID, displayName: "Alice", role: "ADMIN", status: "ACTIVE", addedAtMillis: 1000 },
+        { email: BOB_EMAIL, uid: BOB_UID, displayName: "Bob", role: "EDITOR", status: "ACTIVE", addedAtMillis: 1001 },
+      ],
+    }));
+    await db.collection("kas_groups").doc(GROUP_ID).collection("transactions").doc("tx_1").set(
+      buildValidGroupTx(ALICE_UID, ALICE_EMAIL, [ALICE_UID, BOB_UID], [ALICE_EMAIL, BOB_EMAIL])
+    );
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: ALICE_EMAIL, email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: BOB_EMAIL, email_verified: true }).firestore();
+
+  // Alice removes Bob from the group and syncs tx_1
+  await assertSucceeds(aliceDb.collection("kas_groups").doc(GROUP_ID).update({
+    memberUids: [ALICE_UID],
+    memberEmails: [ALICE_EMAIL],
+    members: [
+      { email: ALICE_EMAIL, uid: ALICE_UID, displayName: "Alice", role: "ADMIN", status: "ACTIVE", addedAtMillis: 1000 },
+    ],
+    updatedAt: new Date(Date.now() - 200),
+  }));
+  await assertSucceeds(aliceDb.collection("kas_groups").doc(GROUP_ID).collection("transactions").doc("tx_1").update({
+    memberUids: [ALICE_UID],
+    memberEmails: [ALICE_EMAIL],
+    updatedAt: new Date(Date.now() - 200),
+  }));
+
+  // Bob immediately fails to create or update transactions even if he tries to write a tx claiming he's a member
+  await assertFails(
+    bobDb.collection("kas_groups").doc(GROUP_ID).collection("transactions").doc("tx_hijack").set(
+      buildValidGroupTx(BOB_UID, BOB_EMAIL, [BOB_UID], [BOB_EMAIL])
+    )
+  );
+  await assertFails(
+    bobDb.collection("kas_groups").doc(GROUP_ID).collection("transactions").doc("tx_1").get()
+  );
+});
+
 // --- EXISTING PRIVATE LEDGER TESTS ---
 
 test("Unauthenticated user: cannot read private transactions", async () => {
@@ -133,13 +401,13 @@ test("Authenticated user: cannot create transaction with invalid negative amount
   }));
 });
 
-// --- PUBLIC_KAS (LOGIN-FREE + WRITE SECRET PROTECTION) TESTS ---
+// --- PUBLIC_KAS (SHARED GROUP + WRITE SECRET PROTECTION) TESTS ---
 
-test("Treasurer without login: can create and update public_kas with matching writeSecret", async () => {
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const payload = buildValidPublicKasPayload(ALICE_SECRET, "");
+test("Collaborator with matching writeSecret: can create and update public_kas", async () => {
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: BOB_EMAIL, email_verified: true }).firestore();
+  const payload = buildValidPublicKasPayload(ALICE_SECRET, ALICE_UID);
 
-  await assertSucceeds(unauthDb.collection("public_kas").doc(PUBLIC_KAS_ID).set(payload));
+  await assertSucceeds(bobDb.collection("public_kas").doc(PUBLIC_KAS_ID).set(payload));
 
   const updated = {
     ...payload,
@@ -147,7 +415,7 @@ test("Treasurer without login: can create and update public_kas with matching wr
     totalIncome: 1100000,
     updatedAt: new Date(Date.now() - 500),
   };
-  await assertSucceeds(unauthDb.collection("public_kas").doc(PUBLIC_KAS_ID).set(updated));
+  await assertSucceeds(bobDb.collection("public_kas").doc(PUBLIC_KAS_ID).set(updated));
 });
 
 test("Unauthenticated citizen: can GET by exact ID, but CANNOT LIST or DELETE", async () => {
@@ -157,13 +425,8 @@ test("Unauthenticated citizen: can GET by exact ID, but CANNOT LIST or DELETE", 
 
   const unauthDb = testEnv.unauthenticatedContext().firestore();
 
-  // Citizens can read by exact link ID without login
   await assertSucceeds(unauthDb.collection("public_kas").doc(PUBLIC_KAS_ID).get());
-
-  // Citizens cannot list/scrape all public_kas docs
   await assertFails(unauthDb.collection("public_kas").get());
-
-  // Citizens cannot delete public_kas docs
   await assertFails(unauthDb.collection("public_kas").doc(PUBLIC_KAS_ID).delete());
 });
 
@@ -174,12 +437,10 @@ test("Group isolation: another device with wrong or missing writeSecret CANNOT o
 
   const otherDeviceDb = testEnv.unauthenticatedContext().firestore();
 
-  // Wrong writeSecret must fail
   await assertFails(
     otherDeviceDb.collection("public_kas").doc(PUBLIC_KAS_ID).set(buildValidPublicKasPayload(WRONG_SECRET))
   );
 
-  // Missing writeSecret must fail
   const noSecretPayload = buildValidPublicKasPayload(ALICE_SECRET);
   delete noSecretPayload.writeSecret;
   await assertFails(
@@ -190,126 +451,27 @@ test("Group isolation: another device with wrong or missing writeSecret CANNOT o
 test("Schema validation: rejects short writeSecret, groupName > 120 chars, ghost fields, invalid ID, future timestamp, negative totals", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
 
-  // Short writeSecret (< 16 chars)
   await assertFails(unauthDb.collection("public_kas").doc(PUBLIC_KAS_ID).set(buildValidPublicKasPayload("short123")));
 
-  // groupName > 120 chars
   await assertFails(unauthDb.collection("public_kas").doc(PUBLIC_KAS_ID).set({
     ...buildValidPublicKasPayload(ALICE_SECRET),
     groupName: "A".repeat(121),
   }));
 
-  // Invalid ID format (missing KAS- prefix)
   await assertFails(unauthDb.collection("public_kas").doc("bad_id_123").set(buildValidPublicKasPayload(ALICE_SECRET)));
 
-  // Shadow/ghost field injection
   await assertFails(unauthDb.collection("public_kas").doc(PUBLIC_KAS_ID).set({
     ...buildValidPublicKasPayload(ALICE_SECRET),
     isAdmin: true,
   }));
 
-  // Tampered future timestamp
   await assertFails(unauthDb.collection("public_kas").doc(PUBLIC_KAS_ID).set({
     ...buildValidPublicKasPayload(ALICE_SECRET),
     updatedAt: new Date(Date.now() + 60000),
   }));
 
-  // Negative totalIncome
   await assertFails(unauthDb.collection("public_kas").doc(PUBLIC_KAS_ID).set({
     ...buildValidPublicKasPayload(ALICE_SECRET),
     totalIncome: -100,
   }));
 });
-
-// --- ACTIVATION_CODES (1-DEVICE LICENSE) TESTS ---
-
-test("License activation: can lookup by doc ID or code field and activate unused/available/ready code", async () => {
-  await testEnv.withSecurityRulesDisabled(async (context) => {
-    await context.firestore().collection("activation_codes").doc("RAFDEV-LFZA-L3K2").set({
-      code: "RAFDEV-LFZA-L3K2",
-      appId: "kas_transparan",
-      status: "unused",
-      deviceId: "",
-    });
-    await context.firestore().collection("activation_codes").doc("randomDocId123").set({
-      code: "RAFDEV-RDY1-9999",
-      appId: "kas_transparan",
-      status: "ready",
-    });
-  });
-
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
-
-  // Direct doc ID lookup + activation
-  await assertSucceeds(unauthDb.collection("activation_codes").doc("RAFDEV-LFZA-L3K2").get());
-  await assertSucceeds(unauthDb.collection("activation_codes").doc("RAFDEV-LFZA-L3K2").update({
-    status: "active",
-    deviceId: "DEVICE_ALPHA_001",
-    activatedAt: new Date(Date.now() - 1000),
-  }));
-
-  // Flexible field query lookup (limit 1) + activation
-  await assertSucceeds(
-    unauthDb.collection("activation_codes").where("code", "==", "RAFDEV-RDY1-9999").limit(1).get()
-  );
-  await assertSucceeds(unauthDb.collection("activation_codes").doc("randomDocId123").update({
-    status: "active",
-    deviceId: "DEVICE_BETA_002",
-    activatedAt: new Date(Date.now() - 1000),
-  }));
-
-  // Auto-restore query by deviceId + status (limit 10)
-  await assertSucceeds(
-    unauthDb.collection("activation_codes")
-      .where("deviceId", "==", "DEVICE_ALPHA_001")
-      .where("status", "==", "active")
-      .limit(10)
-      .get()
-  );
-});
-
-test("License security: blocks hijacking another device's code, reactivating revoked code, bulk dump, or unauthenticated creation", async () => {
-  await testEnv.withSecurityRulesDisabled(async (context) => {
-    await context.firestore().collection("activation_codes").doc("RAFDEV-BOUND-01").set({
-      code: "RAFDEV-BOUND-01",
-      appId: "kas_transparan",
-      status: "active",
-      deviceId: "DEVICE_OWNER_01",
-    });
-    await context.firestore().collection("activation_codes").doc("RAFDEV-REVOKED-01").set({
-      code: "RAFDEV-REVOKED-01",
-      appId: "kas_transparan",
-      status: "revoked",
-      deviceId: "",
-    });
-  });
-
-  const unauthDb = testEnv.unauthenticatedContext().firestore();
-
-  // Another device cannot hijack an already-bound code
-  await assertFails(unauthDb.collection("activation_codes").doc("RAFDEV-BOUND-01").update({
-    status: "active",
-    deviceId: "DEVICE_HACKER_99",
-    activatedAt: new Date(Date.now() - 1000),
-  }));
-
-  // Revoked code cannot be reactivated
-  await assertFails(unauthDb.collection("activation_codes").doc("RAFDEV-REVOKED-01").update({
-    status: "active",
-    deviceId: "DEVICE_HACKER_99",
-    activatedAt: new Date(Date.now() - 1000),
-  }));
-
-  // Unbounded collection dump is forbidden
-  await assertFails(unauthDb.collection("activation_codes").get());
-
-  // Unauthenticated client cannot mint new license codes
-  await assertFails(unauthDb.collection("activation_codes").doc("FAKE-CODE-1234").set({
-    status: "active",
-    deviceId: "DEVICE_HACKER_99",
-  }));
-
-  // Deleting license codes is forbidden
-  await assertFails(unauthDb.collection("activation_codes").doc("RAFDEV-BOUND-01").delete());
-});
-

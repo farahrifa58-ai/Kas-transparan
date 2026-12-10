@@ -5,9 +5,11 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.model.AppSettings
 import com.example.data.model.AuditLog
 import com.example.data.model.ExportPreferences
-import com.example.data.model.PublicAuthRequiredException
+import com.example.data.model.KasGroup
+import com.example.data.model.KasMemberRole
 import com.example.data.model.PublicKasUiState
 import com.example.data.model.Transaction
+import com.example.data.repository.AutoBackupStatus
 import com.example.data.repository.KasRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +33,12 @@ data class KasUiState(
     val settings: AppSettings = AppSettings(),
     val exportPreferences: ExportPreferences = ExportPreferences(),
     val auditLogs: List<AuditLog> = emptyList(),
+    val activeGroup: KasGroup? = null,
+    val availableGroups: List<KasGroup> = emptyList(),
+    val currentUserUid: String = "",
+    val currentUserRole: KasMemberRole = KasMemberRole.ADMIN,
+    val signedInEmail: String? = null,
+    val autoBackupStatus: AutoBackupStatus = AutoBackupStatus(),
     val selectedPeriod: PeriodFilter = PeriodFilter.THIS_MONTH,
     val customStartDate: String = "",
     val customEndDate: String = "",
@@ -42,7 +50,9 @@ data class KasUiState(
     val linkedTreasurerEmail: String? = null,
     val errorMessage: String? = null,
     val userFeedbackMessage: String? = null
-)
+) {
+    val isAdmin: Boolean get() = currentUserRole == KasMemberRole.ADMIN
+}
 
 class KasViewModel(
     private val repository: KasRepository,
@@ -79,6 +89,17 @@ class KasViewModel(
         .catch { emit(ExportPreferences()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ExportPreferences())
 
+    val autoBackupStatus: StateFlow<AutoBackupStatus> = repository.observeAutoBackupStatus()
+        .catch { emit(AutoBackupStatus()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AutoBackupStatus())
+
+    private val groupPairFlow: StateFlow<Pair<KasGroup?, List<KasGroup>>> = combine(
+        repository.observeActiveGroup(),
+        repository.observeAvailableGroups()
+    ) { active, available ->
+        active to available
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null to emptyList())
+
     val isPublishingPublic: StateFlow<Boolean> = _isPublishingPublic.asStateFlow()
 
     val uiState: StateFlow<KasUiState> = combine(
@@ -93,7 +114,9 @@ class KasViewModel(
         _isLoading,
         _isPublishingPublic,
         _linkedTreasurerEmail,
-        exportPreferences
+        exportPreferences,
+        groupPairFlow,
+        autoBackupStatus
     ) { args: Array<Any?> ->
         @Suppress("UNCHECKED_CAST")
         val txs = args[0] as List<Transaction>
@@ -109,12 +132,25 @@ class KasViewModel(
         val publishingPublic = args[9] as Boolean
         val linkedEmail = args[10] as String?
         val currentExportPrefs = args[11] as ExportPreferences
+        @Suppress("UNCHECKED_CAST")
+        val groupPair = args[12] as Pair<KasGroup?, List<KasGroup>>
+        val currentBackupStatus = args[13] as AutoBackupStatus
+
+        val activeGroup = groupPair.first
+        val signedEmail = repository.getSignedInUserEmail() ?: linkedEmail
+        val resolvedRole = activeGroup?.roleForUser(userId, signedEmail) ?: KasMemberRole.ADMIN
 
         KasUiState(
             transactions = txs,
             settings = currentSettings,
             exportPreferences = currentExportPrefs,
             auditLogs = logs,
+            activeGroup = activeGroup,
+            availableGroups = groupPair.second,
+            currentUserUid = userId,
+            currentUserRole = resolvedRole,
+            signedInEmail = signedEmail,
+            autoBackupStatus = currentBackupStatus,
             selectedPeriod = period,
             customStartDate = _customStartDate.value,
             customEndDate = _customEndDate.value,
@@ -126,7 +162,74 @@ class KasViewModel(
             linkedTreasurerEmail = linkedEmail,
             userFeedbackMessage = feedback
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), KasUiState())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), KasUiState(currentUserUid = userId))
+
+    fun addGroupMember(
+        email: String,
+        displayName: String,
+        role: KasMemberRole,
+        onComplete: (Result<Unit>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isLoading.value = true
+            val result = repository.addGroupMember(email, displayName, role)
+            _isLoading.value = false
+            _feedbackMessage.value = if (result.isSuccess) {
+                "Akun $email ditambahkan sebagai ${role.rawValue}."
+            } else {
+                result.exceptionOrNull()?.localizedMessage ?: "Gagal menambah akun."
+            }
+            onComplete(result)
+        }
+    }
+
+    fun updateGroupMemberRole(email: String, newRole: KasMemberRole) {
+        viewModelScope.launch {
+            _isLoading.value = true
+            val result = repository.updateGroupMemberRole(email, newRole)
+            _isLoading.value = false
+            _feedbackMessage.value = if (result.isSuccess) {
+                "Peran $email diubah menjadi ${newRole.rawValue}."
+            } else {
+                result.exceptionOrNull()?.localizedMessage ?: "Gagal memperbarui peran."
+            }
+        }
+    }
+
+    fun removeGroupMember(email: String) {
+        viewModelScope.launch {
+            _isLoading.value = true
+            val result = repository.removeGroupMember(email)
+            _isLoading.value = false
+            _feedbackMessage.value = if (result.isSuccess) {
+                "Akses akun $email telah dihapus."
+            } else {
+                result.exceptionOrNull()?.localizedMessage ?: "Gagal menghapus akun."
+            }
+        }
+    }
+
+    fun switchActiveGroup(groupId: String) {
+        viewModelScope.launch {
+            repository.switchActiveGroup(groupId)
+            val name = uiState.value.availableGroups.firstOrNull { it.id == groupId }?.groupName ?: "Buku Kas"
+            _feedbackMessage.value = "Berpindah ke $name"
+        }
+    }
+
+    fun createNewSharedGroup(groupName: String, onComplete: (Result<String>) -> Unit = {}) {
+        viewModelScope.launch {
+            _isLoading.value = true
+            val result = repository.createNewSharedGroup(groupName)
+            _isLoading.value = false
+            _feedbackMessage.value = if (result.isSuccess) {
+                "Buku kas baru '$groupName' berhasil dibuat!"
+            } else {
+                result.exceptionOrNull()?.localizedMessage ?: "Gagal membuat buku kas baru."
+            }
+            onComplete(result)
+        }
+    }
 
     fun updateExportPreferences(newPrefs: ExportPreferences): Boolean {
         if (newPrefs.activeCount == 0) {
@@ -139,6 +242,55 @@ class KasViewModel(
 
     fun refreshAuthStatus() {
         _linkedTreasurerEmail.value = repository.getSignedInTreasurerEmail()
+    }
+
+    fun ensureSessionSynced() {
+        repository.ensureSessionSynced()
+        refreshAuthStatus()
+    }
+
+    fun setAutoBackupEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val result = repository.setAutoBackupEnabled(enabled)
+            if (result.isSuccess) {
+                _feedbackMessage.value = if (enabled) {
+                    "Cadangan otomatis diaktifkan."
+                } else {
+                    "Cadangan otomatis dijeda."
+                }
+            } else {
+                _feedbackMessage.value = result.exceptionOrNull()?.localizedMessage
+                    ?: "Gagal memperbarui pengaturan cadangan otomatis."
+            }
+        }
+    }
+
+    fun performAutoBackupNow(onComplete: (Result<Long>) -> Unit = {}) {
+        viewModelScope.launch {
+            val result = repository.performAutoBackupNow()
+            _feedbackMessage.value = if (result.isSuccess) {
+                "Seluruh data kas berhasil dicadangkan otomatis!"
+            } else {
+                result.exceptionOrNull()?.localizedMessage ?: "Gagal mencadangkan data."
+            }
+            onComplete(result)
+        }
+    }
+
+    fun restoreFromAutoBackup(onComplete: (Result<Int>) -> Unit = {}) {
+        viewModelScope.launch {
+            _isLoading.value = true
+            val result = repository.restoreFromAutoBackup()
+            _isLoading.value = false
+            if (result.isSuccess) {
+                val count = result.getOrNull() ?: 0
+                _feedbackMessage.value = "Pemulihan otomatis berhasil! ($count transaksi dimuat)"
+            } else {
+                _feedbackMessage.value = result.exceptionOrNull()?.localizedMessage
+                    ?: "Gagal memulihkan data otomatis."
+            }
+            onComplete(result)
+        }
     }
 
     fun showFeedback(message: String) {
@@ -165,7 +317,12 @@ class KasViewModel(
     fun setPublicAutoSync(enabled: Boolean) {
         viewModelScope.launch {
             val updated = settings.value.copy(publicAutoSync = enabled)
-            repository.saveSettings(updated, triggerPublicSync = false)
+            val res = repository.saveSettings(updated, triggerPublicSync = false)
+            if (res.isFailure) {
+                _feedbackMessage.value = res.exceptionOrNull()?.localizedMessage
+                    ?: "Hanya Admin yang dapat mengubah pengaturan sinkronisasi otomatis."
+                return@launch
+            }
             _feedbackMessage.value = if (enabled) {
                 "Sinkronisasi otomatis saat online diaktifkan!"
             } else {
@@ -230,7 +387,7 @@ class KasViewModel(
             val result = repository.addTransaction(tx)
             _isLoading.value = false
             if (result.isSuccess) {
-                _feedbackMessage.value = "Pemasukan berhasil dicatat!"
+                _feedbackMessage.value = "Pemasukan berhasil dicatat & disinkronkan!"
                 onSuccess()
             } else {
                 _feedbackMessage.value = "Gagal mencatat pemasukan: ${result.exceptionOrNull()?.localizedMessage}"
@@ -265,7 +422,7 @@ class KasViewModel(
             val result = repository.addTransaction(tx)
             _isLoading.value = false
             if (result.isSuccess) {
-                _feedbackMessage.value = "Pengeluaran berhasil dicatat!"
+                _feedbackMessage.value = "Pengeluaran berhasil dicatat & disinkronkan!"
                 onSuccess()
             } else {
                 _feedbackMessage.value = "Gagal mencatat pengeluaran: ${result.exceptionOrNull()?.localizedMessage}"
@@ -318,7 +475,7 @@ class KasViewModel(
                 _feedbackMessage.value = "Pengaturan berhasil disimpan!"
                 onSuccess()
             } else {
-                _feedbackMessage.value = "Gagal menyimpan pengaturan: ${result.exceptionOrNull()?.localizedMessage}"
+                _feedbackMessage.value = result.exceptionOrNull()?.localizedMessage ?: "Gagal menyimpan pengaturan"
             }
         }
     }
@@ -332,7 +489,7 @@ class KasViewModel(
                 _feedbackMessage.value = "Saldo awal berhasil ditambahkan!"
                 onSuccess()
             } else {
-                _feedbackMessage.value = "Gagal menambah saldo awal: ${result.exceptionOrNull()?.localizedMessage}"
+                _feedbackMessage.value = result.exceptionOrNull()?.localizedMessage ?: "Gagal menambah saldo awal"
             }
         }
     }
@@ -346,7 +503,7 @@ class KasViewModel(
                 _feedbackMessage.value = "Saldo awal berhasil diperbarui!"
                 onSuccess()
             } else {
-                _feedbackMessage.value = "Gagal memperbarui saldo awal: ${result.exceptionOrNull()?.localizedMessage}"
+                _feedbackMessage.value = result.exceptionOrNull()?.localizedMessage ?: "Gagal memperbarui saldo awal"
             }
         }
     }

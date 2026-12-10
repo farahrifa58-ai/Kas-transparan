@@ -246,3 +246,12 @@ fun accentExportCustomization(): SectionAccent = if (isAppLightTheme) {
     SectionAccent(tint = Color(0xFF5EEAD4), container = Color(0xFF123832))
 }
 
+@Composable
+@ReadOnlyComposable
+fun accentUserAccounts(): SectionAccent = if (isAppLightTheme) {
+    SectionAccent(tint = Color(0xFF6D28D9), container = Color(0xFFEDE9FE))
+} else {
+    SectionAccent(tint = Color(0xFFC4B5FD), container = Color(0xFF281D46))
+}
+
+

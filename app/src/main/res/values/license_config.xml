@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!--
-        Konfigurasi Produk & Kontak Email Lisensi Kas Transparan.
-        Validasi lisensi menggunakan database Firestore utama aplikasi (firestore_database_id).
-    -->
-    <string name="license_product_app_id" translatable="false">kas_transparan</string>
-    <string name="license_admin_email" translatable="false">rendykurniawan0311@gmail.com</string>
-</resources>

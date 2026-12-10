@@ -40,9 +40,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,33 +62,38 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
-import com.example.data.model.AppSettings
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.model.PublicKasHelper
 import com.example.data.repository.KasRepository
-import com.example.data.repository.LicenseGateState
-import com.example.data.repository.LicenseRepository
 import com.example.ui.KasViewModel
 import com.example.ui.components.NavBarChartIcon
 import com.example.ui.components.NavCircleArrowDownIcon
 import com.example.ui.components.NavCircleArrowUpIcon
 import com.example.ui.components.NavLayoutGridIcon
 import com.example.ui.components.NavReceiptTextIcon
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.ExpenseScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.IncomeScreen
-import com.example.ui.screens.LicenseActivationScreen
-import com.example.ui.screens.LicenseCheckingScreen
 import com.example.ui.screens.PublicReportScreen
 import com.example.ui.screens.ReportScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.attemptAutoSignIn
 import com.example.ui.screens.signOutAdmin
 import com.example.ui.theme.KasTransparanTheme
 import com.example.ui.theme.SoftCardBorderColor
 import com.example.ui.theme.SoftTopBarColor
 import com.example.ui.theme.SoftTopBarContentColor
 import com.example.util.LanguageHelper
+import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -95,29 +101,52 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        try {
+        val firebaseReady = try {
             if (FirebaseApp.getApps(this).isEmpty()) {
-                FirebaseApp.initializeApp(this)
+                FirebaseApp.initializeApp(this) != null
+            } else {
+                true
             }
         } catch (e: Exception) {
             Log.e("MainActivity", "FirebaseApp init error", e)
+            false
         }
 
         deepLinkPublicKasId = PublicKasHelper.extractPublicKasIdFromUri(intent?.data)
         enableEdgeToEdge()
 
         setContent {
+            val context = LocalContext.current
+            val scope = rememberCoroutineScope()
+            val credentialManager = remember { CredentialManager.create(context) }
             val repository = remember { KasRepository.getInstance(applicationContext) }
-            val licenseRepository = remember { LicenseRepository.getInstance(applicationContext) }
-            val appSettings by repository.observeSettings("local_admin")
-                .collectAsState(initial = AppSettings())
-            val themeMode = appSettings?.themeMode ?: "LIGHT"
+            val localThemeMode = remember { repository.loadSettingsLocal().themeMode }
+
+            var currentUser by remember {
+                mutableStateOf<FirebaseUser?>(
+                    if (firebaseReady) {
+                        try { Firebase.auth.currentUser } catch (_: Exception) { null }
+                    } else null
+                )
+            }
+
+            if (firebaseReady) {
+                DisposableEffect(Unit) {
+                    val firebaseAuth = try { Firebase.auth } catch (_: Exception) { null }
+                    val listener = FirebaseAuth.AuthStateListener { auth ->
+                        currentUser = auth.currentUser
+                    }
+                    firebaseAuth?.addAuthStateListener(listener)
+                    onDispose {
+                        firebaseAuth?.removeAuthStateListener(listener)
+                    }
+                }
+            }
 
             val incomingPublicId = deepLinkPublicKasId
 
-            KasTransparanTheme(themeMode = themeMode) {
+            KasTransparanTheme(themeMode = localThemeMode) {
                 if (incomingPublicId != null) {
-                    // Direct Read-Only Public Report mode (NO license check, NO treasurer menus, NO edit/add/delete)
                     PublicReportScreen(
                         publicKasId = incomingPublicId,
                         repository = repository,
@@ -128,38 +157,32 @@ class MainActivity : ComponentActivity() {
                     )
                 } else {
                     var isSplashVisible by remember { mutableStateOf(true) }
-                    var licenseGateState by remember {
-                        val cached = licenseRepository.getLocalLicense()
-                        val currentDevId = licenseRepository.getOrCreateDeviceId()
-                        mutableStateOf<LicenseGateState>(
-                            if (cached != null && cached.activated && cached.deviceId.equals(currentDevId, ignoreCase = true)) {
-                                LicenseGateState.Activated(cached)
-                            } else {
-                                LicenseGateState.Checking
-                            }
-                        )
-                    }
 
                     LaunchedEffect(Unit) {
-                        delay(1200L)
-                        isSplashVisible = false
-                    }
-
-                    LaunchedEffect(Unit) {
-                        if (licenseGateState !is LicenseGateState.Activated) {
-                            licenseGateState = licenseRepository.checkOrAutoRestoreLicense()
+                        if (firebaseReady && currentUser == null) {
+                            attemptAutoSignIn(
+                                context = context,
+                                credentialManager = credentialManager,
+                                onAuthSuccess = {
+                                    currentUser = try { Firebase.auth.currentUser } catch (_: Exception) { null }
+                                },
+                                onUnauthenticated = {},
+                                scope = scope
+                            )
                         }
+                        delay(900L)
+                        isSplashVisible = false
                     }
 
                     val splashAlpha by animateFloatAsState(
                         targetValue = if (isSplashVisible) 1f else 0f,
-                        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+                        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
                         label = "splash_alpha"
                     )
 
                     val mainAlpha by animateFloatAsState(
                         targetValue = if (isSplashVisible) 0f else 1f,
-                        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+                        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
                         label = "main_alpha"
                     )
 
@@ -174,24 +197,24 @@ class MainActivity : ComponentActivity() {
                                     .fillMaxSize()
                                     .graphicsLayer { alpha = mainAlpha }
                             ) {
-                                when (val gate = licenseGateState) {
-                                    is LicenseGateState.Checking -> {
-                                        LicenseCheckingScreen()
-                                    }
-                                    is LicenseGateState.Unlicensed -> {
-                                        LicenseActivationScreen(
-                                            deviceId = gate.deviceId,
-                                            licenseRepository = licenseRepository,
-                                            initialInfoMessage = gate.infoMessage,
-                                            onActivated = { activatedInfo ->
-                                                licenseGateState = LicenseGateState.Activated(activatedInfo)
-                                            }
-                                        )
-                                    }
-                                    is LicenseGateState.Activated -> {
+                                val user = currentUser
+                                if (user == null) {
+                                    AuthScreen(
+                                        onAuthSuccess = {
+                                            currentUser = try { Firebase.auth.currentUser } catch (_: Exception) { null }
+                                        },
+                                        onOpenPublicLookup = { kasId ->
+                                            deepLinkPublicKasId = kasId
+                                        }
+                                    )
+                                } else {
+                                    key(user.uid) {
                                         AppMainContent(
-                                            userId = "local_admin",
-                                            onSignOut = {}
+                                            userId = user.uid,
+                                            onSignOut = {
+                                                repository.clearActiveSession()
+                                                currentUser = null
+                                            }
                                         )
                                     }
                                 }
@@ -305,9 +328,18 @@ fun AppMainContent(
     val coroutineScope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
     val repository = remember(userId) { KasRepository.getInstance(context) }
-    val viewModel: KasViewModel = remember(userId) { KasViewModel(repository, userId) }
+    val viewModel: KasViewModel = viewModel(
+        key = userId,
+        factory = viewModelFactory {
+            initializer { KasViewModel(repository, userId) }
+        }
+    )
 
-    val uiState by viewModel.uiState.collectAsState()
+    LaunchedEffect(userId) {
+        viewModel.ensureSessionSynced()
+    }
+
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val lang = uiState.settings.language
     val themeMode = uiState.settings.themeMode
 
@@ -322,7 +354,6 @@ fun AppMainContent(
         }
     }
 
-    // Handle back button on sub-screens
     BackHandler(enabled = activePublicPreviewId == null && currentScreen != MainNavScreen.DASHBOARD) {
         currentScreen = MainNavScreen.DASHBOARD
     }
@@ -330,7 +361,6 @@ fun AppMainContent(
     KasTransparanTheme(themeMode = themeMode) {
         val previewId = activePublicPreviewId
         if (previewId != null) {
-            // Full-screen Read-Only Public Report mode
             PublicReportScreen(
                 publicKasId = previewId,
                 repository = repository,
@@ -343,11 +373,11 @@ fun AppMainContent(
                 viewModel = viewModel,
                 onBack = { currentScreen = MainNavScreen.DASHBOARD },
                 onSignOut = {
+                    repository.clearActiveSession()
                     signOutAdmin(
                         context = context,
                         credentialManager = credentialManager,
                         onSignOutComplete = {
-                            viewModel.refreshAuthStatus()
                             onSignOut()
                         },
                         scope = coroutineScope

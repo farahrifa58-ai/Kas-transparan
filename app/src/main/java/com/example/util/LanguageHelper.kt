@@ -220,13 +220,13 @@ object LanguageHelper {
         "share_image_title" to "Gambar Struk (.png)",
         "share_image_desc" to "Kuitansi visual untuk WhatsApp & media sosial",
 
-        // Google Drive Backup & Restore
-        "backup_drive_title" to "Cadangan Data (Google Drive)",
-        "backup_drive_subtitle" to "Simpan ke Google Drive / Pulihkan data kas",
-        "backup_status_none" to "Status: Belum ada cadangan",
-        "backup_status_prefix" to "Status: Cadangan terakhir",
-        "btn_backup_drive" to "Cadangkan ke Google Drive",
-        "btn_restore_drive" to "Pulihkan dari Google Drive",
+        // Auto Backup & Restore
+        "backup_drive_title" to "Cadangan Otomatis & Pemulihan",
+        "backup_drive_subtitle" to "Cadangan otomatis & pulihkan data kas",
+        "backup_status_none" to "Status: Siap mencadangkan otomatis",
+        "backup_status_prefix" to "Terakhir dicadangkan",
+        "btn_backup_drive" to "Ekspor Cadangan File (.json)",
+        "btn_restore_drive" to "Pulihkan dari File (.json)",
         "btn_open_drive_app" to "Buka Aplikasi Google Drive",
         "drive_app_not_found" to "Aplikasi Google Drive tidak ditemukan",
 
@@ -236,7 +236,7 @@ object LanguageHelper {
 
         // Dialogs & Selectors
         "restore_success_title" to "Pemulihan Berhasil",
-        "restore_success_msg" to "Berhasil memulihkan %d data transaksi dan pengaturan kas dari file cadangan Google Drive.",
+        "restore_success_msg" to "Berhasil memulihkan %d data transaksi dan pengaturan kas.",
         "btn_done" to "Selesai",
         "restore_fail_title" to "Gagal Memulihkan Cadangan",
         "search_language_hint" to "Cari bahasa / negara...",
@@ -414,13 +414,13 @@ object LanguageHelper {
         "share_image_title" to "Receipt Image (.png)",
         "share_image_desc" to "Visual receipt image for WhatsApp & social media",
 
-        // Google Drive Backup & Restore
-        "backup_drive_title" to "Cloud Backup (Google Drive)",
-        "backup_drive_subtitle" to "Save to Google Drive / Restore cash records",
-        "backup_status_none" to "Status: No backup found",
-        "backup_status_prefix" to "Status: Last backup",
-        "btn_backup_drive" to "Backup to Google Drive",
-        "btn_restore_drive" to "Restore from Google Drive",
+        // Auto Backup & Restore
+        "backup_drive_title" to "Auto Backup & Restore",
+        "backup_drive_subtitle" to "Automatic account backup & file restore",
+        "backup_status_none" to "Status: Ready for automatic backup",
+        "backup_status_prefix" to "Last backed up",
+        "btn_backup_drive" to "Export Backup File (.json)",
+        "btn_restore_drive" to "Restore from File (.json)",
         "btn_open_drive_app" to "Open Google Drive App",
         "drive_app_not_found" to "Google Drive application not found",
 
@@ -430,7 +430,7 @@ object LanguageHelper {
 
         // Dialogs & Selectors
         "restore_success_title" to "Restore Successful",
-        "restore_success_msg" to "Successfully restored %d transactions and settings from Google Drive backup.",
+        "restore_success_msg" to "Successfully restored %d transactions and cashbook settings.",
         "btn_done" to "Done",
         "restore_fail_title" to "Restore Failed",
         "search_language_hint" to "Search language / country...",
